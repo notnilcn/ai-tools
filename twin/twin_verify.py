@@ -13,6 +13,7 @@ Run it from anywhere:
     python3 twin_verify.py check
     python3 twin_verify.py check --evidence
     python3 twin_verify.py next
+    python3 twin_verify.py next --counterpart app-two
     python3 twin_verify.py stats
     python3 twin_verify.py list --status mismatch
     python3 twin_verify.py set-status TWIN-0001 reference-verified --note "matched"
@@ -234,6 +235,12 @@ def check(doc: dict[str, Any], registry: Path, runs: Path, evidence: bool) -> li
         if similarity is not None:
             if not isinstance(similarity, (int, float)) or not 0 <= similarity <= 100:
                 errors.append(f"{item_id}: similarity {similarity!r} outside 0-100")
+        counterpart = item.get("counterpart")
+        if counterpart is not None and (
+            not isinstance(counterpart, str) or not counterpart.strip()
+        ):
+            errors.append(f"{item_id}: counterpart must be a non-empty string")
+
         acceptance = item.get("acceptance")
         if acceptance is not None:
             if isinstance(acceptance, str):
@@ -322,6 +329,15 @@ def check(doc: dict[str, Any], registry: Path, runs: Path, evidence: bool) -> li
         if gap is not None and (not isinstance(gap, str) or not gap.strip()):
             errors.append(f"{recipe_id}: empty gap")
 
+    seats = doc.get("seats")
+    if seats is not None:
+        if not isinstance(seats, list) or not all(
+            isinstance(seat, str) and seat.strip() for seat in seats
+        ):
+            errors.append("seats must be a non-empty string list")
+        elif not seats:
+            errors.append("seats is empty")
+
     gaps = doc.get("gaps")
     if gaps is not None:
         if not isinstance(gaps, list):
@@ -376,11 +392,17 @@ def cmd_next(args: argparse.Namespace) -> int:
     doc = _load(_registry_path(args, root))
     terminal = set(_terminal(doc))
     items = doc.get("items") or {}
+    wanted = getattr(args, "counterpart", None)
     for item_id in sorted(items):
-        if items[item_id].get("status") not in terminal:
-            print(f"{item_id}\t{items[item_id].get('status', '?')}\t{items[item_id].get('title', '')}")
-            return 0
-    print("all items terminal")
+        item = items[item_id]
+        if item.get("status") in terminal:
+            continue
+        if wanted is not None and item.get("counterpart") != wanted:
+            continue
+        print(f"{item_id}\t{item.get('status', '?')}\t{item.get('title', '')}")
+        return 0
+    suffix = "" if wanted is None else f" for counterpart {wanted!r}"
+    print(f"all items terminal{suffix}")
     return 0
 
 
@@ -407,6 +429,14 @@ def cmd_stats(args: argparse.Namespace) -> int:
     print(f"items: {len(items)}")
     for status, count in sorted(counts.items()):
         print(f"  {status:>20}  {count}")
+    by_counterpart: dict[str, int] = {}
+    for item in items.values():
+        name = str(item.get("counterpart", "-"))
+        by_counterpart[name] = by_counterpart.get(name, 0) + 1
+    if len(by_counterpart) > 1:
+        print("by counterpart:")
+        for name, count in sorted(by_counterpart.items()):
+            print(f"  {name:>20}  {count}")
     return 0
 
 
@@ -539,6 +569,10 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.set_defaults(func=cmd_check)
 
     next_parser = _common(sub.add_parser("next", help="print the first non-terminal item"))
+    next_parser.add_argument(
+        "--counterpart",
+        help="only consider items walked against this counterpart",
+    )
     next_parser.set_defaults(func=cmd_next)
 
     stats_parser = _common(sub.add_parser("stats", help="count items by status"))

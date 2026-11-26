@@ -10,6 +10,8 @@ deliberately small: one item at a time, one comparison gate, one durable status.
 |---|---|
 | **Reference** | The read-only implementation the port must match (see the repository's `TWIN_COUNTERPART.md`). The reference leg is the source of truth. |
 | **Port** | The implementation being verified. The port leg is what a run drives. |
+| **Counterpart** | One named reference implementation, when a repository verifies its port against more than one. An item names the counterpart it is walked against; `TWIN_COUNTERPART.md` describes each one. A repository with a single reference has one counterpart and no name to record. |
+| **Seat** | An isolated desktop that one checker owns: its own display, its own profile and its own client instances. Two checkers may run at the same time only on different seats. |
 | **Item** | One verifiable behaviour, keyed in the registry (`TWIN-0001`, `PAR-0042`, …). |
 | **Fork** | The recorded tool calls that put both legs into the item's starting state. |
 | **Action** | The recorded tool calls that exercise the behaviour and capture the verdict. |
@@ -26,9 +28,10 @@ example `legacy-app`/`new-app`) declare them in the `legs` object.
 
 | Input | Default | Notes |
 |---|---|---|
-| Counterpart contract | `TWIN_COUNTERPART.md` at the repository root | Required. Names the reference checkout and the leg-specific commands. |
+| Counterpart contract | `TWIN_COUNTERPART.md` at the repository root | Required. Names every reference checkout and the leg-specific commands, one section per counterpart. |
 | Registry | `<repo>/TWIN-VERIFICATION.json` | One file in the repository root; override with `--registry` or `TWIN_REGISTRY`. |
 | Evidence root | `<repo>/runs` | Override with `--runs` or `TWIN_RUNS`. |
+| Seats | declared in the counterpart contract | The desktops a wave may drive; one checker per seat at a time. A repository without a desktop driver declares one seat and walks sequentially. |
 
 The helpers find `<repo>` by looking for `TWIN-VERIFICATION.json` in the working
 directory and above, then falling back to the git top level; `TWIN_ROOT` or
@@ -36,6 +39,22 @@ directory and above, then falling back to the git top level; `TWIN_ROOT` or
 [`templates/TWIN-VERIFICATION.json`](templates/TWIN-VERIFICATION.json) and
 [`templates/TWIN-COUNTERPART.md`](templates/TWIN-COUNTERPART.md) to the
 repository root and replacing their example item, legs and commands.
+
+**Adopting a second counterpart.** The registry, helpers, evidence layout and
+loop are counterpart-agnostic: they read leg names from the registry and every
+concrete path, launch command and capture command from the counterpart
+contract. Verifying against another reference program is therefore a
+documentation change, not a workflow change. Add a section to
+`TWIN_COUNTERPART.md` for the new counterpart, give its items a `counterpart`
+field naming it, and walk them with the same queue. Only these cases need more
+than the contract:
+
+- the new reference drives a *different* port build or deployment shape, in
+  which case it also needs its own seat;
+- the new reference has no desktop at all, in which case it declares
+  `mode: "single"` and uses the single-leg walk in §4.
+
+Do not add a counterpart name, path or command to this folder.
 
 ## 3. Registry schema
 
@@ -45,10 +64,12 @@ repository root and replacing their example item, legs and commands.
   "updated": "2026-11-18T00:00:00Z",
   "legs": { "reference": "reference", "port": "port" },
   "terminal_statuses": ["reference-verified", "twin-verified"],
+  "seats": ["seat-1"],
   "items": {
     "TWIN-0001": {
       "title": "Main window title",
       "status": "seeded",
+      "counterpart": "example-app",
       "similarity": 99.2,
       "fork": {
         "reference": [{ "tool": "shell", "params": { "cmd": "…" } }],
@@ -75,6 +96,13 @@ repository root and replacing their example item, legs and commands.
   non-empty call list.
 - `images` is optional; when present, every leg list must be non-empty and
   index-aligned.
+- `counterpart` is optional. It names which counterpart in the contract the
+  item is walked against, so one queue can hold items from several references;
+  omit it when there is only one. A `next` run does not group by it, so a
+  checker is always told the batch's counterpart explicitly.
+- `seats` is optional and names the isolated desktops a wave may use. The
+  orchestrator never exceeds one checker per seat; a registry without seats is
+  walked one checker at a time.
 - `recipes` may carry reusable named sequences. `paired_with` and
   `also_covers` must resolve to another recipe.
 - `gaps` is the global accepted-difference list; entries must be non-empty
@@ -172,18 +200,24 @@ Rules:
 
 ## 6. The loop
 
-The orchestrator owns the queue and the sequential width. It never walks items
-itself.
+The orchestrator owns the queue and the wave width. It never walks items itself.
 
-1. **Pick.** `python3 twin_verify.py next` prints the first non-terminal item.
-2. **Check.** Spawn exactly one checker at that item, using
+1. **Pick.** `python3 twin_verify.py next` prints the first non-terminal item;
+   `python3 twin_verify.py next --counterpart <name>` prints the first one for a
+   given counterpart.
+2. **Check.** Spawn one checker per available seat at that item, using
    [`prompts/checker.md`](prompts/checker.md), capped at a small batch (10–12
-   items) and told to stop at the first gap.
-3. **Fix.** If the checker finds a gap, it records `mismatch`, writes the run
+   items) and told to stop at the first gap. Each checker gets its own seat, so
+   no two checkers share a display, a profile or a client instance. A registry
+   with no seats or one seat walks one checker at a time.
+3. **Fix.** If a checker finds a gap, it records `mismatch`, writes the run
    report, spawns exactly one nested fixer with
    [`prompts/fixer.md`](prompts/fixer.md), waits, verifies the fresh evidence,
    then stops. The fixer may set `twin-verified` only when both legs match.
-4. **Repeat.** Start the next checker at the new first non-terminal item.
+4. **Repeat.** Re-read `next` and start the next checker at the new first
+   non-terminal item. Items are claimed in id order, so two checkers started
+   together must be given disjoint batches (see step 2's `--counterpart` and the
+   counterpart contract's item ranges), never the same id.
 5. **Close.** When `twin_verify.py check --evidence` is clean and every item is
    terminal, the walk is complete.
 
@@ -193,6 +227,26 @@ that folder's `AGENTS.md`) and runs every heavy command through
 `../resource-gate/run-resource-intensive-task.sh`. Queued heavy work is exempt
 from the monitor; checkers should still avoid running heavy builds outside the
 queue.
+
+### 6.1 Seats, and why width is safe
+
+A **seat** is one isolated desktop: its own display, its own application
+profile directory and therefore its own client instances. Seats are what make
+more than one checker safe, and they replace the older rule that only one
+checker may exist at all.
+
+- The counterpart contract names the seats and how to start one.
+- A checker takes the seat it was given and touches nothing else. It never
+  drives a display another checker holds, and never attaches to an app window
+  it did not start.
+- A seat's display must be started and held by that checker, because a display
+  dies with the process that created it. A checker that finds its display
+  already gone restarts it and redoes the item's fork rather than capturing
+  into a dead display.
+- The port and reference clients on one seat may be a single instance each.
+  Two checkers on two seats each get their own pair; that is not the
+  concurrency the old guard forbade.
+- A wave's width is `min(seats, resource-gate recommendation)`.
 
 ## 7. Checker procedure
 
@@ -252,11 +306,14 @@ fixer owns the source change and the fresh two-leg verification.
 
 ## 10. Guardrails
 
-- One checker, one client instance per leg, one nested fixer.
+- One checker per seat, one client instance per leg per seat, one nested fixer
+  per gap.
+- Never drive a seat another checker holds, and never attach to a window you
+  did not start.
 - Never switch the repo's branch or worktree from inside a checker.
 - Never edit the registry outside the item you are walking, except for the
   single `set-status` call.
 - Never edit `runs/archive/**` or frozen reference evidence.
 - Never run two heavy builds; use the resource gate's queue.
 - Finish a checker run with a clean registry check and a short final reply:
-  `start=<id> next=<id> checked=<n> gap=<id|none> fixed=<yes|no|n/a>`.
+  `seat=<seat> start=<id> next=<id> checked=<n> gap=<id|none> fixed=<yes|no|n/a>`.

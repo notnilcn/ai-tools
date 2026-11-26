@@ -6,7 +6,7 @@ Instructions for the orchestrating agent. These helpers are POSIX; the
 
 A twin walk proves that one item of a **port** (the code under test) behaves
 like its **reference** (the read-only implementation it is meant to match).
-One item at a time, one comparison gate, one durable status.
+One item per checker, one comparison gate, one durable status.
 
 The same registry and evidence layout also support a **single-leg walk**: the
 implementation under test is driven and documented on its own, with no
@@ -18,13 +18,19 @@ surface before any fixer runs.
 ## Counterpart contract
 
 The concrete counterpart is not part of this folder. Read the repository's
-`TWIN_COUNTERPART.md`, at the repository root, before starting: it names the
-reference checkout, the reference/port legs, how to inspect the reference, and
-the repository-specific commands. Copy
+`TWIN_COUNTERPART.md`, at the repository root, before starting: it names every
+reference checkout, the reference/port legs, the seats, how to inspect the
+reference, and the repository-specific commands. Copy
 [`templates/TWIN-COUNTERPART.md`](templates/TWIN-COUNTERPART.md) to the
 repository root to create it. A single-leg registry does not need it; put the
 launch, input and capture commands in the repository's own docs or in the
 registry recipes instead.
+
+A repository may verify one port against several references. That needs no
+change here: add a section to `TWIN_COUNTERPART.md` per counterpart, group the
+registry items with `counterpart`, and keep the same registry, evidence layout
+and loop. WORKFLOW §2 "Adopting a second counterpart" lists the only two cases
+that need more.
 
 Nothing in this folder may hardcode those details: no paths, ports, window
 titles, runtime flags, scene names or capture commands.
@@ -41,6 +47,7 @@ titles, runtime flags, scene names or capture commands.
 | [`prompts/feature-checker.md`](prompts/feature-checker.md) | Prompt template for one single-leg feature checker. |
 | [`prompts/feature-fixer.md`](prompts/feature-fixer.md) | Prompt template for a fixer working from a single-leg bug item. |
 | [`templates/TWIN-VERIFICATION.json`](templates/TWIN-VERIFICATION.json) | Starter registry; copy it to the repository root and replace the legs/items. |
+| [`templates/TWIN-COUNTERPART-MULTI.md`](templates/TWIN-COUNTERPART-MULTI.md) | Starter contract for a port verified against several counterparts, with seats. |
 | [`templates/FEATURE-VERIFICATION.json`](templates/FEATURE-VERIFICATION.json) | Starter single-leg registry with no counterpart. |
 | [`templates/TWIN-COUNTERPART.md`](templates/TWIN-COUNTERPART.md) | Starter counterpart contract; copy it to the repository root. |
 
@@ -53,8 +60,10 @@ any directory. Override with `TWIN_ROOT`, `--root`, `--registry`, `--runs` or
 
 - **The reference is read-only.** Never edit, build into, commit or clean the
   counterpart. Capture fresh reference evidence only when the workflow says so.
-- **One checker at a time.** Never run two checkers, two reference clients or
-  two port clients concurrently.
+- **One checker per seat.** A seat is an isolated desktop (its own display and
+  profile); two checkers may run at once only on different seats, and no two
+  checkers ever share a display or a client instance. A repository that
+  declares no seats, or one seat, walks one checker at a time.
 - **At most one nested fixer per gap.** The checker stops the walk, spawns one
   fixer, waits for it, verifies the result, then stops.
 - **Two terminal statuses only:** `reference-verified` (the port matched the
