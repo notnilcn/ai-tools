@@ -27,6 +27,11 @@
 # session usage reaches that percentage. Agents of other providers are not
 # capped by it.
 #
+# --agy-usage-percent is the same gate for Google Gemini, polled with
+# `agy -p /usage`. It caps agy subagents at one when either the five-hour
+# window or the weekly window reaches the percentage. `agy` reports what is
+# left, so the used percentage is 100 minus the reported remaining one.
+#
 # Linux only: it reads /proc and needs flock and df. On Windows use the
 # PowerShell port in this folder.
 #
@@ -45,6 +50,10 @@
 #                          usage reaches N%; 0 disables the check (saved)
 #   --claude-usage-interval SECS
 #                          seconds between `claude -p /usage` polls (saved)
+#   --agy-usage-percent N  cap agy subagents at one when the Gemini five-hour
+#                          or weekly window usage reaches N%; 0 disables (saved)
+#   --agy-usage-interval SECS
+#                          seconds between `agy -p /usage` polls (saved)
 #   --init                 save the supplied limits and exit
 #   --path PATH            filesystem to watch; repeatable
 #   --state-dir DIR        lock, limits, alert and scratch state
@@ -82,6 +91,10 @@
 #   RESOURCE_MONITOR_CLAUDE_USAGE_PERCENT   default for --claude-usage-percent
 #   RESOURCE_MONITOR_CLAUDE_USAGE_INTERVAL  default for --claude-usage-interval
 #   RESOURCE_MONITOR_CLAUDE_BIN      Claude CLI to poll (default: claude)
+#   RESOURCE_MONITOR_AGY_USAGE_PERCENT   default for --agy-usage-percent
+#   RESOURCE_MONITOR_AGY_USAGE_INTERVAL  default for --agy-usage-interval
+#   RESOURCE_MONITOR_AGY_BIN         agy CLI to poll (default: agy)
+#   RESOURCE_MONITOR_AGY_TIMEOUT     seconds before an agy poll is abandoned (45)
 #   RESOURCE_MONITOR_MAX_PARALLEL    hard cap on the recommendation (default 6)
 #   RESOURCE_MONITOR_AGENT_CPU_PERCENT  CPU one subagent is assumed to use (100)
 #   RESOURCE_MONITOR_AGENT_RAM_MB    RAM one subagent is assumed to use (2048)
@@ -178,6 +191,8 @@ ARG_DISK_WRITE_MB=""
 ARG_STREAK=""
 ARG_CLAUDE_USAGE_PERCENT=""
 ARG_CLAUDE_USAGE_INTERVAL=""
+ARG_AGY_USAGE_PERCENT=""
+ARG_AGY_USAGE_INTERVAL=""
 
 ENV_INTERVAL="${RESOURCE_MONITOR_INTERVAL:-}"
 ENV_CPU_LIMIT="${RESOURCE_MONITOR_CPU_PERCENT:-}"
@@ -187,6 +202,8 @@ ENV_DISK_WRITE_MB="${RESOURCE_MONITOR_DISK_WRITE_MB:-}"
 ENV_STREAK="${RESOURCE_MONITOR_STREAK:-}"
 ENV_CLAUDE_USAGE_PERCENT="${RESOURCE_MONITOR_CLAUDE_USAGE_PERCENT:-}"
 ENV_CLAUDE_USAGE_INTERVAL="${RESOURCE_MONITOR_CLAUDE_USAGE_INTERVAL:-}"
+ENV_AGY_USAGE_PERCENT="${RESOURCE_MONITOR_AGY_USAGE_PERCENT:-}"
+ENV_AGY_USAGE_INTERVAL="${RESOURCE_MONITOR_AGY_USAGE_INTERVAL:-}"
 
 FILE_INTERVAL=""
 FILE_CPU_LIMIT=""
@@ -196,6 +213,8 @@ FILE_DISK_WRITE_MB=""
 FILE_STREAK=""
 FILE_CLAUDE_USAGE_PERCENT=""
 FILE_CLAUDE_USAGE_INTERVAL=""
+FILE_AGY_USAGE_PERCENT=""
+FILE_AGY_USAGE_INTERVAL=""
 
 while (( $# > 0 )); do
   case "$1" in
@@ -207,6 +226,8 @@ while (( $# > 0 )); do
     --streak) (( $# >= 2 )) || die "--streak needs a value"; ARG_STREAK="$2"; shift 2 ;;
     --claude-usage-percent) (( $# >= 2 )) || die "--claude-usage-percent needs a value"; ARG_CLAUDE_USAGE_PERCENT="$2"; shift 2 ;;
     --claude-usage-interval) (( $# >= 2 )) || die "--claude-usage-interval needs a value"; ARG_CLAUDE_USAGE_INTERVAL="$2"; shift 2 ;;
+    --agy-usage-percent) (( $# >= 2 )) || die "--agy-usage-percent needs a value"; ARG_AGY_USAGE_PERCENT="$2"; shift 2 ;;
+    --agy-usage-interval) (( $# >= 2 )) || die "--agy-usage-interval needs a value"; ARG_AGY_USAGE_INTERVAL="$2"; shift 2 ;;
     --path) (( $# >= 2 )) || die "--path needs a value"; WATCH_PATHS+=("$2"); shift 2 ;;
     --state-dir) (( $# >= 2 )) || die "--state-dir needs a value"; STATE_DIR="$2"; shift 2 ;;
     --alert-file) (( $# >= 2 )) || die "--alert-file needs a value"; ALERT_FILE="$2"; shift 2 ;;
@@ -259,6 +280,8 @@ load_limits_file() {
       streak) FILE_STREAK="$value" ;;
       claude_usage_percent) FILE_CLAUDE_USAGE_PERCENT="$value" ;;
       claude_usage_interval) FILE_CLAUDE_USAGE_INTERVAL="$value" ;;
+      agy_usage_percent) FILE_AGY_USAGE_PERCENT="$value" ;;
+      agy_usage_interval) FILE_AGY_USAGE_INTERVAL="$value" ;;
     esac
   done <"$LIMITS_FILE"
   return 0
@@ -290,6 +313,8 @@ DISK_WRITE_MB="$(pick "$ARG_DISK_WRITE_MB" "$ENV_DISK_WRITE_MB" "$FILE_DISK_WRIT
 STREAK="$(pick "$ARG_STREAK" "$ENV_STREAK" "$FILE_STREAK" "")"
 CLAUDE_USAGE_LIMIT="$(pick "$ARG_CLAUDE_USAGE_PERCENT" "$ENV_CLAUDE_USAGE_PERCENT" "$FILE_CLAUDE_USAGE_PERCENT" 0)"
 CLAUDE_USAGE_INTERVAL="$(pick "$ARG_CLAUDE_USAGE_INTERVAL" "$ENV_CLAUDE_USAGE_INTERVAL" "$FILE_CLAUDE_USAGE_INTERVAL" 300)"
+AGY_USAGE_LIMIT="$(pick "$ARG_AGY_USAGE_PERCENT" "$ENV_AGY_USAGE_PERCENT" "$FILE_AGY_USAGE_PERCENT" 0)"
+AGY_USAGE_INTERVAL="$(pick "$ARG_AGY_USAGE_INTERVAL" "$ENV_AGY_USAGE_INTERVAL" "$FILE_AGY_USAGE_INTERVAL" 300)"
 
 if [[ -z "$CPU_LIMIT" || -z "$RAM_LIMIT" || -z "$DISK_LIMIT" || -z "$STREAK" ]]; then
   cat >&2 <<EOF
@@ -306,6 +331,8 @@ for pair in "interval:$INTERVAL" "cpu-percent:$CPU_LIMIT" "ram-percent:$RAM_LIMI
             "disk-percent:$DISK_LIMIT" "disk-write-mb:$DISK_WRITE_MB" "streak:$STREAK" \
             "claude-usage-percent:$CLAUDE_USAGE_LIMIT" \
             "claude-usage-interval:$CLAUDE_USAGE_INTERVAL" \
+            "agy-usage-percent:$AGY_USAGE_LIMIT" \
+            "agy-usage-interval:$AGY_USAGE_INTERVAL" \
             "max-samples:$MAX_SAMPLES"; do
   name="${pair%%:*}"
   value="${pair#*:}"
@@ -318,6 +345,8 @@ done
 (( DISK_LIMIT >= 1 && DISK_LIMIT <= 100 )) || die "--disk-percent must be 1..100"
 (( CLAUDE_USAGE_LIMIT >= 0 && CLAUDE_USAGE_LIMIT <= 100 )) || die "--claude-usage-percent must be 0..100"
 (( CLAUDE_USAGE_INTERVAL >= 10 )) || die "--claude-usage-interval must be at least 10 seconds"
+(( AGY_USAGE_LIMIT >= 0 && AGY_USAGE_LIMIT <= 100 )) || die "--agy-usage-percent must be 0..100"
+(( AGY_USAGE_INTERVAL >= 10 )) || die "--agy-usage-interval must be at least 10 seconds"
 
 save_limits() {
   mkdir -p "$(dirname -- "$LIMITS_FILE")"
@@ -332,6 +361,8 @@ save_limits() {
     printf 'streak=%s\n' "$STREAK"
     printf 'claude_usage_percent=%s\n' "$CLAUDE_USAGE_LIMIT"
     printf 'claude_usage_interval=%s\n' "$CLAUDE_USAGE_INTERVAL"
+    printf 'agy_usage_percent=%s\n' "$AGY_USAGE_LIMIT"
+    printf 'agy_usage_interval=%s\n' "$AGY_USAGE_INTERVAL"
   } >"$tmp"
   mv -f "$tmp" "$LIMITS_FILE"
 }
@@ -362,6 +393,18 @@ CLAUDE_USAGE_AT=""
 CLAUDE_USAGE_ERROR=""
 CLAUDE_USAGE_REDUCED=0
 CLAUDE_USAGE_NEXT_NS=0
+
+# Gemini (agy) usage gate, polled the same way. agy prints what is left, so the
+# used percentage in each window is 100 minus the remaining one; either window
+# over the limit caps agy subagents.
+AGY_BIN="${RESOURCE_MONITOR_AGY_BIN:-agy}"
+AGY_TIMEOUT="${RESOURCE_MONITOR_AGY_TIMEOUT:-45}"
+AGY_SESSION_PERCENT=""
+AGY_WEEKLY_PERCENT=""
+AGY_USAGE_AT=""
+AGY_USAGE_ERROR=""
+AGY_USAGE_REDUCED=0
+AGY_USAGE_NEXT_NS=0
 
 # A one-shot check is not a monitor; it may run while the wave monitor is alive.
 if (( ONCE == 1 )); then
@@ -835,6 +878,67 @@ poll_claude_usage() {
   fi
 }
 
+agy_remaining_percent() {
+  local out="$1" window="$2" pct
+  pct="$(printf '%s\n' "$out" \
+    | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' \
+    | sed -n "s/^[[:space:]]*[Gg]emini[[:space:]]\+[Mm]odels[[:space:]]\+${window}[[:space:]]\+\([0-9][0-9]*\)%.*/\1/p" \
+    | head -n 1)"
+  [[ "$pct" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$pct"
+}
+
+poll_agy_usage() {
+  (( AGY_USAGE_LIMIT > 0 )) || return 0
+  local now_ns out five weekly used
+  now_ns="$(date +%s%N)"
+  if (( AGY_USAGE_NEXT_NS > 0 && now_ns < AGY_USAGE_NEXT_NS )); then
+    return 0
+  fi
+  AGY_USAGE_NEXT_NS=$(( now_ns + AGY_USAGE_INTERVAL * 1000000000 ))
+
+  if ! command -v "$AGY_BIN" >/dev/null 2>&1; then
+    AGY_USAGE_ERROR="agy CLI not found: $AGY_BIN"
+    log_line "resource-monitor: agy usage unavailable ($AGY_USAGE_ERROR)"
+    return 0
+  fi
+
+  if ! out="$(timeout "$AGY_TIMEOUT" "$AGY_BIN" -p "/usage" 2>&1)"; then
+    AGY_USAGE_ERROR="agy -p /usage failed or timed out"
+    log_line "resource-monitor: agy usage unavailable ($AGY_USAGE_ERROR)"
+    return 0
+  fi
+
+  five="$(agy_remaining_percent "$out" 'Five Hour Limit Remaining')" || five=""
+  weekly="$(agy_remaining_percent "$out" 'Weekly Limit Remaining')" || weekly=""
+  if [[ -z "$five" && -z "$weekly" ]]; then
+    AGY_USAGE_ERROR="could not parse Gemini limits from agy -p /usage"
+    log_line "resource-monitor: agy usage unavailable ($AGY_USAGE_ERROR)"
+    return 0
+  fi
+
+  # agy reports the remaining share of each window; the gate compares used.
+  used=0
+  AGY_SESSION_PERCENT=""
+  AGY_WEEKLY_PERCENT=""
+  if [[ -n "$five" ]]; then
+    AGY_SESSION_PERCENT=$(( 100 - five ))
+    used="$AGY_SESSION_PERCENT"
+  fi
+  if [[ -n "$weekly" ]]; then
+    AGY_WEEKLY_PERCENT=$(( 100 - weekly ))
+    (( AGY_WEEKLY_PERCENT > used )) && used="$AGY_WEEKLY_PERCENT"
+  fi
+
+  AGY_USAGE_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  AGY_USAGE_ERROR=""
+  if (( used >= AGY_USAGE_LIMIT )); then
+    log_line "resource-monitor: agy usage (5h=${AGY_SESSION_PERCENT:-n/a}%, weekly=${AGY_WEEKLY_PERCENT:-n/a}%) >= ${AGY_USAGE_LIMIT}%: capping agy subagents at 1"
+  else
+    log_line "resource-monitor: agy usage (5h=${AGY_SESSION_PERCENT:-n/a}%, weekly=${AGY_WEEKLY_PERCENT:-n/a}%; limit ${AGY_USAGE_LIMIT}%)"
+  fi
+}
+
 compute_recommendation() {
   local cpu_room_tenths by_cpu ram_room_bytes by_ram cap
   cpu_room_tenths=$(( CPU_LIMIT * 10 - M_CPU_TENTHS ))
@@ -865,6 +969,19 @@ compute_recommendation() {
      && (( CLAUDE_SESSION_PERCENT >= CLAUDE_USAGE_LIMIT )); then
     CLAUDE_USAGE_REDUCED=1
     (( RECOMMENDED_PARALLEL > 1 )) && RECOMMENDED_PARALLEL=1
+  fi
+
+  AGY_USAGE_REDUCED=0
+  if (( AGY_USAGE_LIMIT > 0 )); then
+    if [[ "$AGY_SESSION_PERCENT" =~ ^[0-9]+$ ]] \
+       && (( AGY_SESSION_PERCENT >= AGY_USAGE_LIMIT )); then
+      AGY_USAGE_REDUCED=1
+    fi
+    if [[ "$AGY_WEEKLY_PERCENT" =~ ^[0-9]+$ ]] \
+       && (( AGY_WEEKLY_PERCENT >= AGY_USAGE_LIMIT )); then
+      AGY_USAGE_REDUCED=1
+    fi
+    (( AGY_USAGE_REDUCED == 1 && RECOMMENDED_PARALLEL > 1 )) && RECOMMENDED_PARALLEL=1
   fi
   return 0
 }
@@ -972,6 +1089,7 @@ queue_label() {
 
 emit_sample() {
   local at queue_at cpu ram write disk_text sample parallel claude_pct claude_limit claude_reduced claude_error
+  local agy_pct agy_weekly agy_limit agy_reduced agy_error agy_text
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   queue_at="$(queue_label)"
   cpu="$(fmt_tenths "$M_CPU_TENTHS")"
@@ -990,6 +1108,28 @@ emit_sample() {
   (( CLAUDE_USAGE_REDUCED == 1 )) && claude_reduced="true"
   claude_error="$CLAUDE_USAGE_ERROR"
 
+  agy_pct="null"
+  if [[ "$AGY_SESSION_PERCENT" =~ ^[0-9]+$ ]]; then
+    agy_pct="$AGY_SESSION_PERCENT"
+  fi
+  agy_weekly="null"
+  if [[ "$AGY_WEEKLY_PERCENT" =~ ^[0-9]+$ ]]; then
+    agy_weekly="$AGY_WEEKLY_PERCENT"
+  fi
+  agy_limit="null"
+  if (( AGY_USAGE_LIMIT > 0 )); then
+    agy_limit="$AGY_USAGE_LIMIT"
+  fi
+  agy_reduced="false"
+  (( AGY_USAGE_REDUCED == 1 )) && agy_reduced="true"
+  agy_error="$AGY_USAGE_ERROR"
+  if (( AGY_USAGE_LIMIT > 0 )); then
+    agy_text="5h=${agy_pct/#null/n\/a}%,wk=${agy_weekly/#null/n\/a}%"
+    [[ "$agy_reduced" == "true" ]] && agy_text="$agy_text cap=1"
+  else
+    agy_text="off"
+  fi
+
   if (( DISK_MAX_USED_TENTHS > 0 )); then
     disk_text="$(fmt_tenths "$DISK_MAX_USED_TENTHS")%"
   else
@@ -1000,7 +1140,7 @@ emit_sample() {
   fi
 
   if (( JSON == 1 )); then
-    printf -v sample '{"at":"%s","event":"sample","cpu_percent":%s,"ram_percent":%s,"ram_bytes":%s,"mem_available_bytes":%s,"write_mb":%s,"disk_used_percent":%s,"disk_min_avail_bytes":%s,"disk_deferred":%s,"queue_active":%s,"queue_task":"%s","recommended_parallel_subagents":%s,"claude_session_percent":%s,"claude_usage_limit_percent":%s,"claude_usage_reduced":%s,"claude_usage_error":"%s","claude_usage_at":"%s","streaks":{"cpu":%s,"ram":%s,"disk":%s,"write":%s}}' \
+    printf -v sample '{"at":"%s","event":"sample","cpu_percent":%s,"ram_percent":%s,"ram_bytes":%s,"mem_available_bytes":%s,"write_mb":%s,"disk_used_percent":%s,"disk_min_avail_bytes":%s,"disk_deferred":%s,"queue_active":%s,"queue_task":"%s","recommended_parallel_subagents":%s,"claude_session_percent":%s,"claude_usage_limit_percent":%s,"claude_usage_reduced":%s,"claude_usage_error":"%s","claude_usage_at":"%s","agy_session_percent":%s,"agy_weekly_percent":%s,"agy_usage_limit_percent":%s,"agy_usage_reduced":%s,"agy_usage_error":"%s","agy_usage_at":"%s","streaks":{"cpu":%s,"ram":%s,"disk":%s,"write":%s}}' \
       "$at" "$cpu" "$ram" "$M_RAM_BYTES" "$MEM_AVAILABLE_BYTES" "$write" \
       "$(fmt_tenths "$DISK_MAX_USED_TENTHS")" "$DISK_MIN_AVAIL_BYTES" \
       "$( (( DISK_DEFERRED == 1 )) && echo true || echo false )" \
@@ -1009,11 +1149,13 @@ emit_sample() {
       "$RECOMMENDED_PARALLEL" \
       "$claude_pct" "$claude_limit" "$claude_reduced" \
       "$(json_escape "$claude_error")" "$(json_escape "$CLAUDE_USAGE_AT")" \
+      "$agy_pct" "$agy_weekly" "$agy_limit" "$agy_reduced" \
+      "$(json_escape "$agy_error")" "$(json_escape "$AGY_USAGE_AT")" \
       "$CPU_STREAK" "$RAM_STREAK" "$DISK_STREAK" "$WRITE_STREAK"
     printf '%s\n' "$sample"
     if [[ -n "$LOG_FILE" ]]; then printf '%s\n' "$sample" >>"$LOG_FILE"; fi
   else
-    log_line "cpu=${cpu}% ram=${ram}% disk=${disk_text} write=${write}MB queue=${queue_at} parallel=${RECOMMENDED_PARALLEL} claude=${claude_pct}%$([[ "$claude_reduced" == "true" ]] && echo " cap=1")"
+    log_line "cpu=${cpu}% ram=${ram}% disk=${disk_text} write=${write}MB queue=${queue_at} parallel=${RECOMMENDED_PARALLEL} claude=${claude_pct}%$([[ "$claude_reduced" == "true" ]] && echo " cap=1") agy=${agy_text}"
   fi
 }
 
@@ -1100,10 +1242,15 @@ build_reasons() {
 write_alert_json() {
   local at processes_json="" disk_json="" reasons_json="" protected_json="" sep i reason p
   local claude_pct_json="null" claude_limit_json="null" claude_reduced_json="false"
+  local agy_pct_json="null" agy_weekly_json="null" agy_limit_json="null" agy_reduced_json="false"
   at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ "$CLAUDE_SESSION_PERCENT" =~ ^[0-9]+$ ]]; then claude_pct_json="$CLAUDE_SESSION_PERCENT"; fi
   if (( CLAUDE_USAGE_LIMIT > 0 )); then claude_limit_json="$CLAUDE_USAGE_LIMIT"; fi
   (( CLAUDE_USAGE_REDUCED == 1 )) && claude_reduced_json="true"
+  if [[ "$AGY_SESSION_PERCENT" =~ ^[0-9]+$ ]]; then agy_pct_json="$AGY_SESSION_PERCENT"; fi
+  if [[ "$AGY_WEEKLY_PERCENT" =~ ^[0-9]+$ ]]; then agy_weekly_json="$AGY_WEEKLY_PERCENT"; fi
+  if (( AGY_USAGE_LIMIT > 0 )); then agy_limit_json="$AGY_USAGE_LIMIT"; fi
+  (( AGY_USAGE_REDUCED == 1 )) && agy_reduced_json="true"
 
   # The monitor and its ancestors must never be kill targets. Add the queue
   # holder's group too when it is still alive.
@@ -1159,7 +1306,9 @@ write_alert_json() {
     "streak": $STREAK,
     "interval_s": $INTERVAL,
     "claude_usage_percent": $claude_limit_json,
-    "claude_usage_interval_s": $CLAUDE_USAGE_INTERVAL
+    "claude_usage_interval_s": $CLAUDE_USAGE_INTERVAL,
+    "agy_usage_percent": $agy_limit_json,
+    "agy_usage_interval_s": $AGY_USAGE_INTERVAL
   },
   "metrics": {
     "cpu_percent": $(fmt_tenths "$M_CPU_TENTHS"),
@@ -1187,12 +1336,20 @@ write_alert_json() {
     "at": "$(json_escape "$CLAUDE_USAGE_AT")",
     "error": "$(json_escape "$CLAUDE_USAGE_ERROR")"
   },
+  "agy_usage": {
+    "five_hour_percent": $agy_pct_json,
+    "weekly_percent": $agy_weekly_json,
+    "limit_percent": $agy_limit_json,
+    "reduced_to_one": $agy_reduced_json,
+    "at": "$(json_escape "$AGY_USAGE_AT")",
+    "error": "$(json_escape "$AGY_USAGE_ERROR")"
+  },
   "protected_pgids": [$protected_json],
   "reasons": [$reasons_json],
   "disk": [$disk_json],
   "processes": [$processes_json],
   "kill_note": "Kill only PID trees that belong to the tasks you stop; process groups may be shared with the orchestrator. Never kill the monitor, its ancestors, the orchestrator, or the queue holder.",
-  "required_action": "Stop spawning subagents. Kill the process trees of the tasks you stop (see processes above; verify cwd/cmd first). Reduce parallelism 6->4->2->1. Keep at most one Claude subagent while claude_usage.reduced_to_one is true. Restart the monitor only after two clean samples."
+  "required_action": "Stop spawning subagents. Kill the process trees of the tasks you stop (see processes above; verify cwd/cmd first). Reduce parallelism 6->4->2->1. Keep at most one Claude subagent while claude_usage.reduced_to_one is true. Keep at most one agy subagent while agy_usage.reduced_to_one is true. Restart the monitor only after two clean samples."
 }
 EOF
   mv -f "$ALERT_FILE.tmp.$$" "$ALERT_FILE"
@@ -1222,6 +1379,13 @@ emit_alert() {
       alert_line "  claude session usage: ${CLAUDE_SESSION_PERCENT}% (limit ${CLAUDE_USAGE_LIMIT}%)$( (( CLAUDE_USAGE_REDUCED == 1 )) && printf ', capped at 1 Claude subagent' )"
     else
       alert_line "  claude session usage: unavailable (${CLAUDE_USAGE_ERROR:-not polled yet}; limit ${CLAUDE_USAGE_LIMIT}%)"
+    fi
+  fi
+  if (( AGY_USAGE_LIMIT > 0 )); then
+    if [[ "$AGY_SESSION_PERCENT" =~ ^[0-9]+$ || "$AGY_WEEKLY_PERCENT" =~ ^[0-9]+$ ]]; then
+      alert_line "  agy usage: 5h=${AGY_SESSION_PERCENT:-n/a}% weekly=${AGY_WEEKLY_PERCENT:-n/a}% (limit ${AGY_USAGE_LIMIT}%)$( (( AGY_USAGE_REDUCED == 1 )) && printf ', capped at 1 agy subagent' )"
+    else
+      alert_line "  agy usage: unavailable (${AGY_USAGE_ERROR:-not polled yet}; limit ${AGY_USAGE_LIMIT}%)"
     fi
   fi
   alert_line "  queue: $(queue_label)"
@@ -1254,6 +1418,11 @@ if (( CLAUDE_USAGE_LIMIT > 0 )); then
 else
   log_line "resource-monitor: Claude session usage gate: disabled"
 fi
+if (( AGY_USAGE_LIMIT > 0 )); then
+  log_line "resource-monitor: agy (Gemini) usage gate: cap at 1 subagent from ${AGY_USAGE_LIMIT}% of the 5-hour or weekly window (poll every ${AGY_USAGE_INTERVAL}s)"
+else
+  log_line "resource-monitor: agy (Gemini) usage gate: disabled"
+fi
 log_line "resource-monitor: queue-exempt = processes with RESOURCE_QUEUE_HELD=1 or descendants of the queue holder"
 log_line "resource-monitor: alert json: $ALERT_FILE"
 
@@ -1265,6 +1434,7 @@ while :; do
   read_meminfo
   sample_processes
   poll_claude_usage
+  poll_agy_usage
   compute_metrics
   sample_disks
   update_streaks

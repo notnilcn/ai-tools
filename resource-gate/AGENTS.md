@@ -11,12 +11,18 @@ the `windows` branch ships the PowerShell ports in this same folder.
 
    ```bash
    ./resource-monitor.sh --init --cpu-percent 85 --ram-percent 80 \
-     --disk-percent 90 --streak 3 --claude-usage-percent 75
+     --disk-percent 90 --streak 3 --claude-usage-percent 75 \
+     --agy-usage-percent 75
    ```
 
    `--claude-usage-percent 75` is the Claude subscription gate: once the
    current 5-hour session reaches it, the monitor caps the recommendation at
    one Claude subagent. Use `0` to disable the gate.
+
+   `--agy-usage-percent 75` is the same gate for Google Gemini. It polls
+   `agy -p /usage` and caps agy subagents at one when either the five-hour or
+   the weekly window reaches the percentage; `agy` reports what is left, so the
+   monitor compares `100 - remaining`. Use `0` to disable it.
 
 2. Start the monitor in the background before the first subagent:
 
@@ -42,6 +48,21 @@ the `windows` branch ships the PowerShell ports in this same folder.
    and read the `Current session:` line. The monitor polls at most once per
    `--claude-usage-interval` seconds (default 300), so do not run the command
    more often than the wave needs.
+
+   The Gemini gate reports the same way through `agy_session_percent` (the
+   five-hour window), `agy_weekly_percent`, `agy_usage_limit_percent`,
+   `agy_usage_reduced` and `agy_usage_error`; both percentages are *used*
+   shares, derived from what `agy` reports as remaining. When
+   `agy_usage_reduced` is true, run at most one agy subagent at a time. Poll it
+   directly before an agy wave with:
+
+   ```bash
+   agy -p "/usage"
+   ```
+
+   which prints one tab-separated line per window, for example
+   `Gemini Models	Five Hour Limit Remaining	82%	<reset>`. The monitor polls at
+   most once per `--agy-usage-interval` seconds (default 300).
 
 4. On exit code 3 (pressure) or when the alert JSON appears:
 
