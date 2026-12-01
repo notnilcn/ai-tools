@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 # Resource gate
 
-Instructions for the orchestrating agent. The commands below are Linux/POSIX;
-the `windows` branch ships the PowerShell ports in this same folder.
+Instructions for the orchestrating agent. The commands below need Linux or WSL:
+they read `/proc` and use `flock`, which Git Bash on Windows does not have.
 
 ## 1. Before a wave of subagents
 

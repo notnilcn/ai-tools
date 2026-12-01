@@ -32,8 +32,8 @@
 # window or the weekly window reaches the percentage. `agy` reports what is
 # left, so the used percentage is 100 minus the reported remaining one.
 #
-# Linux only: it reads /proc and needs flock and df. On Windows use the
-# PowerShell port in this folder.
+# Linux only: it reads /proc and needs flock and df. On Windows run it under
+# WSL.
 #
 # Usage:
 #   resource-monitor.sh [options]

@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 # Twin verification
 
-Instructions for the orchestrating agent. These helpers are POSIX; the
-`windows` branch ships the PowerShell ports of the same workflow.
+Instructions for the orchestrating agent. These helpers are bash and Python 3;
+they run on Linux, macOS, WSL and Git Bash on Windows.
 
 A twin walk proves that one item of a **port** (the code under test) behaves
 like its **reference** (the read-only implementation it is meant to match).

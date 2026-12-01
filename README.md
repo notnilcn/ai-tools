@@ -7,7 +7,7 @@ the root of the repository that adopts the workflows.
 
 | Folder | Purpose |
 |---|---|
-| [`resource-gate/`](resource-gate/AGENTS.md) | Serializes resource-heavy commands and gates waves of parallel subagents on CPU, RAM, disk pressure, Claude session usage and Gemini (`agy`) usage (Linux/POSIX; PowerShell ports in the `windows` branch). |
+| [`resource-gate/`](resource-gate/AGENTS.md) | Serializes resource-heavy commands and gates waves of parallel subagents on CPU, RAM, disk pressure, Claude session usage and Gemini (`agy`) usage (Linux or WSL). |
 | [`twin/`](twin/AGENTS.md) | Proves one behaviour at a time of a port against a read-only reference, with a durable registry and per-item evidence. The same registry also runs a single-leg feature walk with no counterpart. |
 | [`peers/`](peers/AGENTS.md) | Runs commands, copies files and compares results on another machine's checkout of the same repository over SSH, for cross-machine (for example Windows vs Linux) QA. Configured per machine by a git-ignored `.peers.env`. |
 
@@ -36,14 +36,13 @@ Nothing is installed and nothing is generated: the folders are the tool.
 
 - `resource-gate`: bash, coreutils, `flock` (util-linux), `df`, `git`; Linux or
   WSL.
-- `twin`: bash (POSIX helpers) plus Python 3 (registry tool). The twin helpers
+- `twin`: bash (POSIX helpers) plus Python 3 (registry tool); Linux, macOS,
+  WSL or Git Bash on Windows. The twin helpers
   work on any repository whose evidence is captured by shell commands.
 - `peers`: bash, OpenSSH client (`ssh`, `scp`, `ssh-keygen`), `git`, `diff`;
   Linux, macOS, WSL or Git Bash on Windows. The peer needs an SSH server.
 
 ## Windows
 
-The `windows` branch carries the same workflows with PowerShell ports
-(`resource-monitor.ps1`, `run-resource-intensive-task.ps1`, `twin_item.ps1`,
-`twin_verify.ps1`). Use that branch on Windows machines; use this one on Linux
-(including WSL).
+There are no PowerShell ports. `twin` and `peers` run as they are in Git Bash.
+`resource-gate` reads `/proc` and needs `flock`, so on Windows run it under WSL.
