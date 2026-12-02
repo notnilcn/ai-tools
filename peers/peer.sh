@@ -13,14 +13,18 @@
 #   peer.sh setup NAME                   create a local key if needed, print what
 #                                        to authorize on the peer, test the login
 #   peer.sh check NAME                   login, OS and checkout state of the peer
-#   peer.sh run NAME [--no-cd] -- CMD    run CMD in the peer's checkout
+#   peer.sh run NAME [--no-cd] (--stdin | --script FILE | -- CMD)
+#                                        run CMD in the peer's checkout
 #   peer.sh get NAME REMOTE [LOCAL]      copy a file/dir from the peer
 #                                        (relative REMOTE = inside its checkout;
 #                                        default LOCAL = runs dir)
 #   peer.sh put NAME LOCAL REMOTE        copy a file/dir to the peer
-#   peer.sh git NAME                     compare HEAD, branch and dirty state;
-#                                        exit 1 when the HEADs differ
-#   peer.sh both NAME [--label L] [--normalize CMD] -- CMD
+#   peer.sh sync-runs NAME [ITEM]        pull runs/<ITEM> (or runs/) from peer
+#                                        into local runs/
+#   peer.sh git NAME [-- GIT_ARGS...]    compare HEAD, branch and dirty state
+#                                        (or run git GIT_ARGS on both); exit 1
+#                                        when HEADs differ
+#   peer.sh both NAME [--label L] [--normalize CMD | --crlf] -- CMD
 #                                        run CMD here and on the peer, save both
 #                                        outputs and exit codes, diff them;
 #                                        exit 1 when they differ
@@ -231,17 +235,38 @@ cmd_check() {
 }
 
 cmd_run() {
-  local name=$1 cd=1
+  local name=$1 cd=1 from_stdin=0 script_file=""
   shift
   require_peer "$name"
   while (($# > 0)); do
     case $1 in
       --no-cd) cd=0 ;;
+      --stdin) from_stdin=1 ;;
+      --script)
+        (($# >= 2)) && [[ $2 != -- ]] || die "run: --script requires a file path"
+        script_file=$2
+        shift
+        ;;
       --) shift; break ;;
-      *) die "run: unexpected '$1' (put the command after --)" ;;
+      *) die "run: unexpected '$1' (put the command after --, or use --stdin / --script FILE)" ;;
     esac
     shift
   done
+  if ((from_stdin)); then
+    (($# == 0)) && [[ -z $script_file ]] || die "run: --stdin cannot be combined with --script or CMD"
+    local cmd
+    cmd=$(cat)
+    peer_exec "$name" "$cd" "$cmd"
+    return
+  fi
+  if [[ -n $script_file ]]; then
+    (($# == 0)) || die "run: --script cannot be combined with CMD"
+    [[ -f $script_file ]] || die "run: script not found: $script_file"
+    local cmd
+    cmd=$(cat -- "$script_file")
+    peer_exec "$name" "$cd" "$cmd"
+    return
+  fi
   (($# > 0)) || die "run: no command after --"
   peer_exec "$name" "$cd" "$(join_cmd "$@")"
 }
@@ -258,7 +283,9 @@ cmd_get() {
     mkdir -p -- "$(dirname -- "$local_path")"
   fi
   scp_opts "$name"
-  scp -r -q "${SCP_OPTS[@]}" "$TARGET:$(remote_path "$name" "$remote")" "$local_path"
+  local rpath
+  rpath=$(remote_path "$name" "$remote")
+  scp -r -q "${SCP_OPTS[@]}" "$TARGET:$rpath" "$local_path"
   printf '%s\n' "$local_path"
 }
 
@@ -266,12 +293,44 @@ cmd_put() {
   local name=$1 local_path=$2 remote=$3
   require_peer "$name"
   scp_opts "$name"
-  scp -r -q "${SCP_OPTS[@]}" "$local_path" "$TARGET:$(remote_path "$name" "$remote")"
+  local rpath
+  rpath=$(remote_path "$name" "$remote")
+  scp -r -q "${SCP_OPTS[@]}" "$local_path" "$TARGET:$rpath"
+}
+
+cmd_sync_runs() {
+  local name=$1 item=${2:-}
+  require_peer "$name"
+  local src="runs" dst="$ROOT/runs"
+  if [[ -n $item ]]; then
+    src="runs/$item"
+    dst="$ROOT/runs/$item"
+  fi
+  mkdir -p -- "$dst"
+  scp_opts "$name"
+  local rpath
+  rpath=$(remote_path "$name" "$src")
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az -e "ssh ${SSH_OPTS[*]}" "$TARGET:$rpath/" "$dst/"
+  else
+    scp -r -q "${SCP_OPTS[@]}" "$TARGET:$rpath/." "$dst/"
+  fi
+  printf '%s\n' "$dst"
 }
 
 cmd_git() {
   local name=$1 local_head remote_head local_state remote_state
+  shift
   require_peer "$name"
+  if (($# > 0)); then
+    [[ $1 != -- ]] || shift
+    (($# > 0)) || die "git: no git arguments after --"
+    printf '=== local ===\n'
+    git -C "$ROOT" "$@"
+    printf '=== %s ===\n' "$name"
+    peer_exec "$name" 1 "git $(join_cmd "$@")"
+    return
+  fi
   local_head=$(git -C "$ROOT" rev-parse HEAD)
   local_state=$(git -C "$ROOT" status --short --branch | head -1)
   local dirty
@@ -294,8 +353,19 @@ cmd_both() {
   require_peer "$name"
   while (($# > 0)); do
     case $1 in
-      --label) label=$2; shift ;;
-      --normalize) normalize="tr -d '\r' | $2"; shift ;;
+      --label)
+        (($# >= 2)) && [[ $2 != -- ]] || die "both: --label requires a value"
+        label=$2
+        shift
+        ;;
+      --normalize)
+        (($# >= 2)) && [[ $2 != -- ]] || die "both: --normalize requires a filter command (or use --crlf)"
+        normalize="tr -d '\r' | $2"
+        shift
+        ;;
+      --crlf)
+        normalize="tr -d '\r'"
+        ;;
       --) shift; break ;;
       *) die "both: unexpected '$1' (put the command after --)" ;;
     esac
@@ -344,7 +414,8 @@ case $sub in
   run) (($# >= 1)) || die "run NAME -- CMD"; cmd_run "$@" ;;
   get) (($# >= 2)) || die "get NAME REMOTE [LOCAL]"; cmd_get "$@" ;;
   put) (($# == 3)) || die "put NAME LOCAL REMOTE"; cmd_put "$@" ;;
-  git) (($# == 1)) || die "git NAME"; cmd_git "$1" ;;
+  sync-runs) (($# >= 1 && $# <= 2)) || die "sync-runs NAME [ITEM]"; cmd_sync_runs "$@" ;;
+  git) (($# >= 1)) || die "git NAME [-- GIT_ARGS...]"; cmd_git "$@" ;;
   both) (($# >= 1)) || die "both NAME -- CMD"; cmd_both "$@" ;;
   *) usage >&2; die "unknown command: $sub" ;;
 esac

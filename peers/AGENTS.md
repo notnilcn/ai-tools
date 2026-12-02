@@ -49,11 +49,21 @@ append the public key to `~/.ssh/authorized_keys` and need no root.
 P=tools/ai-tools/peers/peer.sh
 $P check NAME                         # login works? OS, checkout, HEAD
 $P git NAME                           # same HEAD here and there? exit 1 if not
+$P git NAME -- status --short         # run a git subcommand on both checkouts
 $P run NAME -- 'cargo --version'      # runs inside the peer's checkout, after PRELUDE
+$P run NAME --stdin <<'EOF'           # send a multi-line script on stdin (avoids quoting issues)
+python3 -c 'print("hello")'
+EOF
+$P run NAME --script ./probe.sh       # send a local script file to the peer
 $P get NAME runs/x/frame.png          # -> runs/peers/NAME/files/ (relative = in the checkout)
 $P put NAME ./fixture.json /tmp/fixture.json
+$P sync-runs NAME [ITEM]              # pull runs/<ITEM> (or runs/) into local runs/
 $P both NAME --label build -- 'tools/build.sh --dry-run'
 ```
+
+On Windows PowerShell, call `tools/ai-tools/peers/peer.ps1` instead of `bash`
+so Git Bash is always selected (never `C:\Windows\System32\bash.exe`) and
+complex scripts can be piped cleanly into `run NAME --stdin`.
 
 - **Commands are snippets in the peer's shell.** POSIX peers get bash and
   Windows peers get PowerShell or Git Bash, as set in `.peers.env`. The script
