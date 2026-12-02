@@ -25,6 +25,6 @@ if ($hasStdin) {
   $text = ($lines -join "`n") + "`n"
   $text | & $gitBash $peerSh @args
 } else {
-  & $gitBash $peerSh @args
+  "" | & $gitBash $peerSh @args
 }
 exit $LASTEXITCODE
