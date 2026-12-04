@@ -19,6 +19,11 @@ they read `/proc` and use `flock`, which Git Bash on Windows does not have.
    current 5-hour session reaches it, the monitor caps the recommendation at
    one Claude subagent. Use `0` to disable the gate.
 
+   For stepped caps add `--claude-usage-tiers 0:3,30:2,60:1` (PERCENT:MAX
+   pairs; the highest tier the session has reached sets the cap, so this
+   runs 3 Claude subagents, 2 from 30% and 1 from 60%). The sample reports the
+   active cap as `claude_usage_cap`. `none` clears the tiers.
+
    `--agy-usage-percent 75` is the same gate for Google Gemini. It polls
    `agy -p /usage` and caps agy subagents at one when either the five-hour or
    the weekly window reaches the percentage; `agy` reports what is left, so the
