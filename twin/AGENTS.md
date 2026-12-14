@@ -40,7 +40,7 @@ titles, runtime flags, scene names or capture commands.
 | Path | Purpose |
 |---|---|
 | [`WORKFLOW.md`](WORKFLOW.md) | The workflow: vocabulary, registry, statuses, evidence layout, checker/fixer loop and comparison gate. |
-| [`twin_verify.py`](twin_verify.py) | Registry validator and queue helper: `check`, `next`, `stats`, `list`, `set-status`. |
+| [`twin_verify.py`](twin_verify.py) | Registry validator and queue helper: `check`, `next`, `claim`, `release`, `stats`, `list`, `set-status`, `set-action`. |
 | [`twin_item.sh`](twin_item.sh) | Per-item evidence helper: `dir`, `stamp`, `capture`, `note`, `log`. |
 | [`prompts/checker.md`](prompts/checker.md) | Prompt template for one sequential checker. |
 | [`prompts/fixer.md`](prompts/fixer.md) | Prompt template for the single nested fixer a checker may spawn. |

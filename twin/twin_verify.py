@@ -14,6 +14,8 @@ Run it from anywhere:
     python3 twin_verify.py check --evidence
     python3 twin_verify.py next
     python3 twin_verify.py next --counterpart app-two
+    python3 twin_verify.py claim --by seat-1
+    python3 twin_verify.py release TWIN-0001 --by seat-1
     python3 twin_verify.py stats
     python3 twin_verify.py list --status mismatch
     python3 twin_verify.py set-status TWIN-0001 reference-verified --note "matched"
@@ -33,16 +35,23 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 try:  # pragma: no cover - Windows has no fcntl
     import fcntl
 except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
+
+try:  # pragma: no cover - POSIX has no msvcrt
+    import msvcrt
+except ImportError:  # pragma: no cover
+    msvcrt = None  # type: ignore[assignment]
 
 REGISTRY_NAME = "TWIN-VERIFICATION.json"
 DEFAULT_SCHEMA = "ai-tools/twin-verification@1"
@@ -72,6 +81,9 @@ SINGLE_STATUSES = (
 )
 ITEM_ID_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d{3,}$")
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif"}
+DEFAULT_CLAIM_TTL = 1800
+ACTIVE_WORK_STATUSES = ("in-progress", "fixing")
+CLAIM_FIELDS = ("claimed_by", "claimed_at", "claim_expires_at")
 
 
 def _git_top(path: Path) -> Path | None:
@@ -107,8 +119,60 @@ def _default_root() -> Path:
     return Path.cwd().resolve()
 
 
+def _now_dt() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _format_ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_ts(value: str) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _format_ts(_now_dt())
+
+
+def _default_owner() -> str:
+    env = os.environ.get("TWIN_OWNER", "").strip()
+    if env:
+        return env
+    return f"{socket.gethostname()}-{os.getpid()}"
+
+
+def _is_claim_expired(item: dict[str, Any], now: datetime) -> bool:
+    raw = item.get("claim_expires_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    expires = _parse_ts(raw)
+    return expires is not None and expires <= now
+
+
+def _is_actively_claimed(item: dict[str, Any], now: datetime) -> bool:
+    owner = item.get("claimed_by")
+    if isinstance(owner, str) and owner.strip():
+        return not _is_claim_expired(item, now)
+    return item.get("status") in ACTIVE_WORK_STATUSES
+
+
+def _clear_claim(item: dict[str, Any]) -> None:
+    for field in CLAIM_FIELDS:
+        item.pop(field, None)
 
 
 def _resolve(path: str | os.PathLike[str], base: Path) -> Path:
@@ -240,6 +304,16 @@ def check(doc: dict[str, Any], registry: Path, runs: Path, evidence: bool) -> li
             not isinstance(counterpart, str) or not counterpart.strip()
         ):
             errors.append(f"{item_id}: counterpart must be a non-empty string")
+
+        claimed_by = item.get("claimed_by")
+        if claimed_by is not None and (
+            not isinstance(claimed_by, str) or not claimed_by.strip()
+        ):
+            errors.append(f"{item_id}: claimed_by must be a non-empty string")
+        for ts_field in ("claimed_at", "claim_expires_at"):
+            ts_val = item.get(ts_field)
+            if ts_val is not None and _parse_ts(ts_val) is None:
+                errors.append(f"{item_id}: {ts_field} is not a valid ISO-8601 timestamp")
 
         acceptance = item.get("acceptance")
         if acceptance is not None:
@@ -393,16 +467,20 @@ def cmd_next(args: argparse.Namespace) -> int:
     terminal = set(_terminal(doc))
     items = doc.get("items") or {}
     wanted = getattr(args, "counterpart", None)
+    unclaimed_only = bool(getattr(args, "unclaimed", False))
+    now = _now_dt()
     for item_id in sorted(items):
         item = items[item_id]
         if item.get("status") in terminal:
             continue
         if wanted is not None and item.get("counterpart") != wanted:
             continue
+        if unclaimed_only and _is_actively_claimed(item, now):
+            continue
         print(f"{item_id}\t{item.get('status', '?')}\t{item.get('title', '')}")
         return 0
     suffix = "" if wanted is None else f" for counterpart {wanted!r}"
-    print(f"all items terminal{suffix}")
+    print(f"all items terminal{suffix}" if not unclaimed_only else f"no unclaimed items{suffix}")
     return 0
 
 
@@ -453,12 +531,35 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _write_locked(path: Path, doc: dict[str, Any]) -> None:
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(path.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
+    with lock_path.open("a+b") as lock:
         if fcntl is not None:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            lock.seek(0)
+            if lock.read(1) == b"":
+                lock.write(b"0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            yield
+
+
+def _write_locked(path: Path, doc: dict[str, Any]) -> None:
+    with _file_lock(path):
         tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
         tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, path)
@@ -466,11 +567,7 @@ def _write_locked(path: Path, doc: dict[str, Any]) -> None:
 
 def _update_locked(path: Path, mutate: Any) -> dict[str, Any]:
     """Read, mutate and write under one lock so parallel agents do not clobber."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_name(path.name + ".lock")
-    with lock_path.open("a+", encoding="utf-8") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with _file_lock(path):
         doc = _load(path)
         mutate(doc)
         doc["updated"] = _now()
@@ -484,13 +581,16 @@ def cmd_set_status(args: argparse.Namespace) -> int:
     root = _registry_root(args)
     registry = _registry_path(args, root)
     doc_preview = _load(registry)
-    allowed = set(_statuses(doc_preview)) | set(_terminal(doc_preview)) | set(DEFAULT_STATUSES)
+    terminal = set(_terminal(doc_preview))
+    allowed = set(_statuses(doc_preview)) | terminal | set(DEFAULT_STATUSES)
     if args.status not in allowed:
         raise SystemExit(f"twin_verify: unknown status {args.status!r}")
     if args.similarity is not None and not 0 <= args.similarity <= 100:
         raise SystemExit("twin_verify: --similarity must be 0..100")
     if args.item_id not in (doc_preview.get("items") or {}):
         raise SystemExit(f"twin_verify: unknown item {args.item_id}")
+
+    clear_statuses = terminal | {"seeded", "blocked", "wontfix"}
 
     def mutate(doc: dict[str, Any]) -> None:
         item = doc["items"][args.item_id]
@@ -499,9 +599,158 @@ def cmd_set_status(args: argparse.Namespace) -> int:
             item["notes"] = args.note
         if args.similarity is not None:
             item["similarity"] = args.similarity
+        if args.status in clear_statuses:
+            _clear_claim(item)
 
     _update_locked(registry, mutate)
     print(f"{args.item_id}: {args.status}")
+    return 0
+
+
+def cmd_claim(args: argparse.Namespace) -> int:
+    root = _registry_root(args)
+    registry = _registry_path(args, root)
+    owner = (args.by or _default_owner()).strip()
+    if not owner:
+        raise SystemExit("twin_verify: --by must be a non-empty string")
+    if args.ttl < 0:
+        raise SystemExit("twin_verify: --ttl must be >= 0")
+
+    wanted_counterpart = getattr(args, "counterpart", None)
+    wanted_statuses = set(args.status or [])
+    result: dict[str, Any] = {}
+    error_msg: list[str] = []
+
+    with _file_lock(registry):
+        doc = _load(registry)
+        terminal = set(_terminal(doc))
+        items = doc.get("items") or {}
+        now = _now_dt()
+
+        target_id: str | None = None
+        if args.item_id:
+            if args.item_id not in items:
+                error_msg.append(f"twin_verify: unknown item {args.item_id}")
+            else:
+                item = items[args.item_id]
+                status = item.get("status")
+                holder = item.get("claimed_by")
+                if status in terminal:
+                    error_msg.append(
+                        f"twin_verify: {args.item_id} is already terminal ({status})"
+                    )
+                elif (
+                    not args.steal
+                    and _is_actively_claimed(item, now)
+                    and holder != owner
+                ):
+                    exp = item.get("claim_expires_at")
+                    exp_note = f", expires {exp}" if exp else ""
+                    who = holder or f"status={status}"
+                    error_msg.append(
+                        f"twin_verify: {args.item_id} already claimed by {who}{exp_note}"
+                    )
+                else:
+                    target_id = args.item_id
+        else:
+            for item_id in sorted(items):
+                item = items[item_id]
+                status = item.get("status")
+                if status in terminal:
+                    continue
+                if wanted_counterpart is not None and item.get("counterpart") != wanted_counterpart:
+                    continue
+                if wanted_statuses and status not in wanted_statuses:
+                    continue
+                holder = item.get("claimed_by")
+                if not args.steal and _is_actively_claimed(item, now) and holder != owner:
+                    continue
+                target_id = item_id
+                break
+            if target_id is None:
+                suffix = "" if wanted_counterpart is None else f" for counterpart {wanted_counterpart!r}"
+                error_msg.append(f"twin_verify: no claimable items{suffix}")
+
+        if target_id is not None:
+            item = items[target_id]
+            previous_status = item.get("status")
+            if previous_status != "fixing" or item.get("claimed_by") != owner:
+                item["status"] = "in-progress"
+            claimed_at = _format_ts(now)
+            item["claimed_by"] = owner
+            item["claimed_at"] = claimed_at
+            expires_at: str | None = None
+            if args.ttl > 0:
+                expires_at = _format_ts(now + timedelta(seconds=args.ttl))
+                item["claim_expires_at"] = expires_at
+            else:
+                item.pop("claim_expires_at", None)
+            doc["updated"] = claimed_at
+            tmp = registry.with_name(registry.name + f".tmp.{os.getpid()}")
+            tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.replace(tmp, registry)
+            result = {
+                "item_id": target_id,
+                "status": item["status"],
+                "previous_status": previous_status,
+                "claimed_by": owner,
+                "claimed_at": claimed_at,
+                "claim_expires_at": expires_at,
+                "title": item.get("title", ""),
+            }
+
+    if error_msg:
+        print(error_msg[0], file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"{result['item_id']}\t{result['claimed_by']}\t{result['title']}")
+    return 0
+
+
+def cmd_release(args: argparse.Namespace) -> int:
+    root = _registry_root(args)
+    registry = _registry_path(args, root)
+    error_msg: list[str] = []
+    final_status = ""
+
+    with _file_lock(registry):
+        doc = _load(registry)
+        terminal = set(_terminal(doc))
+        allowed = set(_statuses(doc)) | terminal | set(DEFAULT_STATUSES)
+        items = doc.get("items") or {}
+        if args.item_id not in items:
+            error_msg.append(f"twin_verify: unknown item {args.item_id}")
+        elif args.status is not None and args.status not in allowed:
+            error_msg.append(f"twin_verify: unknown status {args.status!r}")
+        else:
+            item = items[args.item_id]
+            holder = item.get("claimed_by")
+            if args.by and holder and holder != args.by and not args.force:
+                error_msg.append(
+                    f"twin_verify: {args.item_id} is claimed by {holder}, not {args.by}"
+                )
+            else:
+                _clear_claim(item)
+                if args.status is not None:
+                    item["status"] = args.status
+                elif item.get("status") == "in-progress":
+                    item["status"] = "seeded"
+                if args.note:
+                    item["notes"] = args.note
+                final_status = str(item.get("status", "?"))
+                doc["updated"] = _now()
+                tmp = registry.with_name(registry.name + f".tmp.{os.getpid()}")
+                tmp.write_text(
+                    json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+                os.replace(tmp, registry)
+
+    if error_msg:
+        print(error_msg[0], file=sys.stderr)
+        return 1
+    print(f"{args.item_id}: released ({final_status})")
     return 0
 
 
@@ -573,7 +822,51 @@ def main(argv: list[str] | None = None) -> int:
         "--counterpart",
         help="only consider items walked against this counterpart",
     )
+    next_parser.add_argument(
+        "--unclaimed",
+        action="store_true",
+        help="skip items that are actively claimed or in progress",
+    )
     next_parser.set_defaults(func=cmd_next)
+
+    claim_parser = _common(
+        sub.add_parser(
+            "claim",
+            help="atomically claim one item (or the next claimable item) for a worker",
+        )
+    )
+    claim_parser.add_argument("item_id", nargs="?", help="specific item id to claim")
+    claim_parser.add_argument("--by", help="owner/seat id (default: $TWIN_OWNER or host-pid)")
+    claim_parser.add_argument(
+        "--counterpart",
+        help="only consider items walked against this counterpart when auto-picking",
+    )
+    claim_parser.add_argument(
+        "--status",
+        action="append",
+        help="only auto-pick items in this status (repeatable)",
+    )
+    claim_parser.add_argument(
+        "--ttl",
+        type=int,
+        default=DEFAULT_CLAIM_TTL,
+        help=f"claim lease duration in seconds, 0 for no expiry (default: {DEFAULT_CLAIM_TTL})",
+    )
+    claim_parser.add_argument(
+        "--steal",
+        action="store_true",
+        help="take over an unexpired claim held by another owner",
+    )
+    claim_parser.add_argument("--json", action="store_true", help="emit JSON")
+    claim_parser.set_defaults(func=cmd_claim)
+
+    release_parser = _common(sub.add_parser("release", help="release a claimed item"))
+    release_parser.add_argument("item_id")
+    release_parser.add_argument("--by", help="require the claim to belong to this owner")
+    release_parser.add_argument("--force", action="store_true", help="release regardless of owner")
+    release_parser.add_argument("--status", help="status to set on release (default: seeded if in-progress)")
+    release_parser.add_argument("--note", help="optional note to record")
+    release_parser.set_defaults(func=cmd_release)
 
     stats_parser = _common(sub.add_parser("stats", help="count items by status"))
     stats_parser.add_argument("--json", action="store_true", help="emit JSON")

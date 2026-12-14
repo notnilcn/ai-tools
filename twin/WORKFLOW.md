@@ -202,22 +202,28 @@ Rules:
 
 The orchestrator owns the queue and the wave width. It never walks items itself.
 
-1. **Pick.** `python3 twin_verify.py next` prints the first non-terminal item;
-   `python3 twin_verify.py next --counterpart <name>` prints the first one for a
-   given counterpart.
-2. **Check.** Spawn one checker per available seat at that item, using
+1. **Pick / Claim.** `python3 twin_verify.py claim --by <seat>` atomically
+   claims the first unclaimed non-terminal item under the registry file lock,
+   sets its status to `in-progress`, and records `claimed_by`, `claimed_at`,
+   and `claim_expires_at` (default TTL 1800s; `--ttl 0` disables expiry;
+   `--counterpart <name>` filters by counterpart; `--steal` overrides an
+   unexpired claim). Use `python3 twin_verify.py claim <ITEM> --by <seat>` to
+   reserve a specific item, `release <ITEM> --by <seat>` to return an unfinished
+   item to `seeded`, or `next --unclaimed` to peek without claiming. Transitioning
+   an item to a terminal status (or `seeded`/`blocked`/`wontfix`) via
+   `set-status` clears its claim automatically.
+2. **Check.** Spawn one checker per available seat, using
    [`prompts/checker.md`](prompts/checker.md), capped at a small batch (10–12
-   items) and told to stop at the first gap. Each checker gets its own seat, so
-   no two checkers share a display, a profile or a client instance. A registry
-   with no seats or one seat walks one checker at a time.
+   items) and told to stop at the first gap. Each checker gets its own seat and
+   claims items with `--by <seat>`, so no two parallel checkers work on the same
+   item or share a display, profile, or client instance. A registry with no seats
+   or one seat walks one checker at a time.
 3. **Fix.** If a checker finds a gap, it records `mismatch`, writes the run
    report, spawns exactly one nested fixer with
    [`prompts/fixer.md`](prompts/fixer.md), waits, verifies the fresh evidence,
    then stops. The fixer may set `twin-verified` only when both legs match.
-4. **Repeat.** Re-read `next` and start the next checker at the new first
-   non-terminal item. Items are claimed in id order, so two checkers started
-   together must be given disjoint batches (see step 2's `--counterpart` and the
-   counterpart contract's item ranges), never the same id.
+4. **Repeat.** Claim the next unclaimed item (`claim --by <seat>`) until
+   `claim` reports no claimable items remain.
 5. **Close.** When `twin_verify.py check --evidence` is clean and every item is
    terminal, the walk is complete.
 
