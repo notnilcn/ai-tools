@@ -41,8 +41,3 @@ Nothing is installed and nothing is generated: the folders are the tool.
   work on any repository whose evidence is captured by shell commands.
 - `peers`: bash, OpenSSH client (`ssh`, `scp`, `ssh-keygen`), `git`, `diff`;
   Linux, macOS, WSL or Git Bash on Windows. The peer needs an SSH server.
-
-## Windows
-
-There are no PowerShell ports. `twin` and `peers` run as they are in Git Bash.
-`resource-gate` reads `/proc` and needs `flock`, so on Windows run it under WSL.
