@@ -43,9 +43,12 @@ Per item:
 4. Capture the verdict frame(s) under {{RUNS}}/<ITEM>/<port-leg>/ and, when the
    item needs a fresh reference, under {{RUNS}}/<ITEM>/<reference-leg>/.
    Use {{TWIN_DIR}}/twin_item.sh so names stay consistent.
-5. Compare against the archived reference frame, or — when there is none —
-   against the item's `acceptance` criteria, the reference source and the
-   structured runtime state.
+5. Compare against the archived or committed `reference_images` frame (when
+   present — including per-platform `windows`/`linux`/`mobile` baselines), or —
+   when there is none — against the item's `acceptance` criteria, the reference
+   source and the structured runtime state. Any newly committed reference images
+   must be compressed **losslessly** without Git LFS and record their capture
+   date.
 6. PASS -> set the item to `reference-verified` with
    `python3 {{TWIN_DIR}}/twin_verify.py set-status <ID> reference-verified`, write a short
    {{RUNS}}/<ITEM>/<stamp>-run.md (what ran, what was compared, verdict), and

@@ -71,8 +71,13 @@ any directory. Override with `TWIN_ROOT`, `--root`, `--registry`, `--runs` or
   fixed and fresh reference + port legs match). A single-leg registry declares
   its own terminal statuses; the recommended set is `verified`, `bug`, `fixed`,
   `blocked` and `wontfix`.
-- **The registry is the durable verdict.** Frames and run reports live under
-  the git-ignored `runs/` tree; only the registry is committed.
+- **The registry is the durable verdict; committed reference images are lossless.**
+  Transient run frames and run reports live under the git-ignored `runs/` tree.
+  When a repository commits visual reference images for cross-platform or
+  single-leg comparisons (for example `windows`, `linux`, and `mobile` baselines
+  with capture dates), **every committed reference image must be compressed
+  losslessly** (such as lossless WebP or losslessly optimized PNG) and **must
+  not require Git LFS**.
 - **No repository-specific facts here.** They belong in the repository's
   `TWIN_COUNTERPART.md` or its own docs.
 

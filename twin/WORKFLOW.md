@@ -96,6 +96,11 @@ Do not add a counterpart name, path or command to this folder.
   non-empty call list.
 - `images` is optional; when present, every leg list must be non-empty and
   index-aligned.
+- `reference_images` is optional. Use it to record committed, dated, per-platform
+  visual baselines (for example `windows`, `linux`, `mobile`, and optional
+  `counterpart`), each with `captured_at`, `compression` (lossless), and `files`,
+  so single-leg walks on another platform can compare directly against what the
+  feature is expected to look like.
 - `counterpart` is optional. It names which counterpart in the contract the
   item is walked against, so one queue can hold items from several references;
   omit it when there is only one. A `next` run does not group by it, so a
@@ -188,6 +193,13 @@ Rules:
 - The reference folder may stay empty for a `reference-verified` item; a
   `twin-verified` item must have fresh frames in both legs.
 - `runs/` is transient and git-ignored. The registry is the durable verdict.
+- **Committed reference images (optional, recommended for multi-platform repos):**
+  repositories may commit latest verified screenshots outside `runs/` (grouped
+  by platform such as `windows/`, `linux/`, `mobile/`, with capture dates in
+  filenames and in `reference_images`) so single-leg walks on another OS (e.g.
+  macOS) have an authoritative visual baseline. **Committed reference images
+  must always be compressed losslessly** (for example lossless WebP or
+  losslessly optimized PNG) and **must not require Git LFS**.
 - Use `twin_item.sh` so timestamps and paths stay consistent (run it from this
   folder, or with its full path):
 

@@ -37,16 +37,21 @@ Per item:
 3. Drive the action with real input (prefer one batched sequence).
 4. Capture the verdict frame under {{RUNS}}/<ITEM>/<port-leg>/ with
    {{TWIN_DIR}}/twin_item.sh. Capture logs under the item root.
-5. Compare against the item's `acceptance` criteria and the observed state.
-6. PASS -> set `verified` with
+5. Compare against the item's `acceptance` criteria, its committed
+   `reference_images` / `images` (when present, e.g. `windows`, `linux`, or
+   `mobile` baselines), and the observed state.
+6. If this run updates committed reference images, compress them **losslessly**
+   (no Git LFS), include the capture date, and update `reference_images` in the
+   registry.
+7. PASS -> set `verified` with
    `python3 {{TWIN_DIR}}/twin_verify.py set-status <ID> verified`, write a
    {{RUNS}}/<ITEM>/<stamp>-run.md with what ran, the exact tool chain, the
    evidence paths and the verdict, then continue.
-7. BUG -> set `bug` the same way, write the run report with the symptom,
+8. BUG -> set `bug` the same way, write the run report with the symptom,
    expected vs actual, exact reproduction and evidence paths, append an entry
    to {{ISSUES_FILE}} using the repository's issue format, then continue
    unless the batch says to stop.
-8. BLOCKED -> set `blocked`, write the run report naming the missing fixture
+9. BLOCKED -> set `blocked`, write the run report naming the missing fixture
    or environment, and continue.
 
 Record every successful chain back into the item's `action` object so the next
