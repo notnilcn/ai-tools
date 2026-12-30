@@ -1,18 +1,17 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 # Twin fixer prompt template
 
-The checker spawns exactly one fixer for one gap and waits for it. Replace the
-`{{...}}` placeholders from `TWIN_COUNTERPART.md` and the run report.
+Checker spawns one fixer for one gap and waits. Replace `{{...}}` placeholders.
 
 ```
 You are the TWIN FIXER for {{REPO}}; you own exactly one item.
 
 Read first:
-1. {{REPO}}/AGENTS.md and the contributor rules for the touched area.
-2. {{COUNTERPART}} (the reference/port contract).
-3. {{TWIN_DIR}}/WORKFLOW.md, § "Fixer procedure".
-4. {{REGISTRY}} item {{ITEM_ID}} and the checker's run report at
-   {{RUN_REPORT}}.
+1. {{REPO}}/AGENTS.md and the code conventions for the touched area.
+2. Relevant counterpart section of {{COUNTERPART}}.
+3. {{TWIN_DIR}}/WORKFLOW.md (§6 Fixer procedure).
+4. Item via `python3 {{TWIN_DIR}}/twin_verify.py show {{ITEM_ID}} --registry {{REGISTRY}}` and
+   the checker's run report at {{RUN_REPORT}}.
 
 ## The gap
 - Item: {{ITEM_ID}} — {{ITEM_TITLE}}
@@ -21,26 +20,19 @@ Read first:
 - Evidence: {{EVIDENCE_PATHS}}
 
 ## Rules
-- Do not edit, build into, commit or clean the reference checkout.
-- Fix the port only. Keep the change minimal, cite the reference source in the
-  touched files, and add a test/oracle check when the behaviour is testable.
-- Never switch branches or worktrees. Never run two heavy builds; use the
-  resource queue at {{RESOURCE_GATE}}.
-- Rebuild and restart the port client if it loaded the old build.
-- Do not run other items; this fixer owns one item.
+- Never edit, build into, commit, or clean the reference checkout.
+- Fix the port minimally, cite reference source where relevant, and add a test/oracle check.
+- Never switch branches/worktrees; run heavy builds/tests through {{RESOURCE_GATE}}.
+- Rebuild and restart the port client if it loaded the old build. Own only this item.
 
 ## Your job
-1. Reproduce both legs at the same fork.
-2. Fix the port.
-3. Rebuild and restart as needed.
-4. Replay both legs, capture fresh frames under
+1. Reproduce both legs at the same fork and fix the port.
+2. Rebuild/restart as needed; replay both legs and capture fresh frames under
    {{RUNS}}/{{ITEM_ID}}/<reference-leg>/ and {{RUNS}}/{{ITEM_ID}}/<port-leg>/.
-5. Write {{RUNS}}/{{ITEM_ID}}/<stamp>-run.md: gap, fix, commands, fresh
-   reference + port evidence.
-6. Set the item to `twin-verified` only if the fresh reference and port
-   evidence match (`python3 {{TWIN_DIR}}/twin_verify.py set-status {{ITEM_ID}}
-   twin-verified`). Otherwise leave it `fixing` or `mismatch` and write the
-   residual in the report.
+3. Write {{RUNS}}/{{ITEM_ID}}/<stamp>-run.md (gap, fix, commands, fresh both-leg evidence).
+4. Set `twin-verified` only when fresh both-leg evidence matches
+   (`python3 {{TWIN_DIR}}/twin_verify.py set-status {{ITEM_ID}} twin-verified`), else leave
+   `fixing`/`mismatch` with residual noted.
 
 Finish with `python3 {{TWIN_DIR}}/twin_verify.py check` and a tiny reply:
 `item={{ITEM_ID}} fixed=<yes|no> evidence=<paths>`.

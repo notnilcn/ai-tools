@@ -1,45 +1,32 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 # Single-leg fixer prompt template
 
-Send this to one fixer per issue group, after every checker has finished and
-`{{ISSUES_FILE}}` has been triaged by the orchestrator.
+Send to one fixer per triaged issue group after checkers finish.
 
 ```
-You are the FIXER for {{REPO}}; you own exactly one issue group.
+You are the FIXER for {{REPO}}; you own one issue group.
 
 Read first:
-1. {{REPO}}/AGENTS.md and the contributor guide for the touched area.
-2. The repository's skill rules for this stack.
-3. {{TWIN_DIR}}/WORKFLOW.md, "Single-leg walk" and the registry items for
-   your group.
-4. {{ISSUES_FILE}} entries {{ISSUE_IDS}}.
-5. The run reports and frames for those items under {{RUNS}}/<ID>/.
+1. {{REPO}}/AGENTS.md and the code conventions for the touched area.
+2. {{TWIN_DIR}}/WORKFLOW.md (§3 Single-leg walk) and your group's items via
+   `python3 {{TWIN_DIR}}/twin_verify.py show <ID> --registry {{REGISTRY}}`.
+3. {{ISSUES_FILE}} entries {{ISSUE_IDS}} and their run reports/frames under {{RUNS}}/<ID>/.
 
 ## The issues
 {{ISSUE_SUMMARY}}
 
 ## Rules
-- Keep the change scoped to these items. Do not refactor unrelated code, do
-  not rename shared surfaces, and do not change exported defaults or enum
-  order by accident.
-- Follow the repository's contributor rules for every file you touch,
-  including the comment/header policy.
-- Never switch branches or worktrees. Never run two heavy builds; use the
-  resource queue at {{RESOURCE_GATE}}.
-- Build and load the affected surfaces after the change. If you could not run
-  them, say so instead of claiming they work.
-- Write the fixes and any tests or oracle checks; do not write a report file
-  unless the repository's issue format asks for one.
+- Keep changes scoped to these items; no unrelated refactors, shared-surface renames, or
+  accidental default/enum changes. Follow repo contributor/header rules.
+- Never switch branches/worktrees; run heavy builds/tests through {{RESOURCE_GATE}}.
+- Rebuild and verify affected surfaces (report explicitly if something could not be run).
+- Add tests/oracle checks; write report files only if the repo's issue format asks.
 
 ## Your job
-1. Reproduce each item from its run report.
-2. Fix the defect at its smallest owner.
-3. Rebuild if the runtime loaded the old build, and replay the item's tool
-   chain.
-4. Update each item's status to `fixed` with the evidence path, or leave it
-   `bug` with the residual written in the item's notes.
-5. Do not touch issues outside your group.
+1. Reproduce each item from its run report and fix at its smallest owner.
+2. Rebuild if needed and replay the item's tool chain.
+3. Update each item to `fixed` with evidence path (or keep `bug` with residual in notes).
 
-Finish with a tiny reply:
+Tiny reply:
 `group=<name> fixed=<ids> residual=<ids|none> build=<ok|failed> evidence=<paths>`.
 ```

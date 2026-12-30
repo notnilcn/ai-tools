@@ -18,6 +18,7 @@ Run it from anywhere:
     python3 twin_verify.py release TWIN-0001 --by seat-1
     python3 twin_verify.py stats
     python3 twin_verify.py list --status mismatch
+    python3 twin_verify.py show TWIN-0001
     python3 twin_verify.py set-status TWIN-0001 reference-verified --note "matched"
 
 The registry defaults to ``TWIN-VERIFICATION.json`` at the repository root: the
@@ -38,6 +39,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -543,12 +545,16 @@ def _file_lock(path: Path) -> Iterator[None]:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
         elif msvcrt is not None:
-            lock.seek(0)
-            if lock.read(1) == b"":
-                lock.write(b"0")
-                lock.flush()
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            deadline = time.monotonic() + 30.0
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
             try:
                 yield
             finally:
@@ -754,6 +760,32 @@ def cmd_release(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_show(args: argparse.Namespace) -> int:
+    root = _registry_root(args)
+    registry = _registry_path(args, root)
+    doc = _load(registry)
+    items = doc.get("items") or {}
+    if args.item_id not in items:
+        print(f"twin_verify: unknown item {args.item_id}", file=sys.stderr)
+        return 1
+    item = items[args.item_id]
+    payload: dict[str, Any] = {
+        "item_id": args.item_id,
+        "legs": _legs(doc),
+        "item": item,
+    }
+    if "mode" in doc:
+        payload["mode"] = doc["mode"]
+    recipes = doc.get("recipes") or {}
+    if recipes:
+        raw = json.dumps(item)
+        matched = {k: v for k, v in recipes.items() if k in raw}
+        if matched:
+            payload["recipes"] = matched
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_set_action(args: argparse.Namespace) -> int:
     root = _registry_root(args)
     registry = _registry_path(args, root)
@@ -875,6 +907,12 @@ def main(argv: list[str] | None = None) -> int:
     list_parser = _common(sub.add_parser("list", help="list items, optionally by status"))
     list_parser.add_argument("--status", action="append", help="status to include (repeatable)")
     list_parser.set_defaults(func=cmd_list)
+
+    show_parser = _common(
+        sub.add_parser("show", help="print one item (plus legs and referenced recipes) as JSON")
+    )
+    show_parser.add_argument("item_id")
+    show_parser.set_defaults(func=cmd_show)
 
     set_parser = _common(sub.add_parser("set-status", help="update one item's status atomically"))
     set_parser.add_argument("item_id")

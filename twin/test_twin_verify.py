@@ -131,6 +131,28 @@ class TwinClaimTests(unittest.TestCase):
             self.assertEqual(len(claimed), 12)
             self.assertEqual(len(set(claimed)), 12)
 
+    def test_show_prints_single_item_and_referenced_recipes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            reg = _make_registry(Path(td), count=2)
+            doc = json.loads(reg.read_text(encoding="utf-8"))
+            doc["recipes"] = {
+                "boot-app": [{"tool": "shell", "params": {"cmd": "start"}}],
+                "unused-recipe": [{"tool": "shell", "params": {"cmd": "noop"}}],
+            }
+            doc["items"]["TWIN-0001"]["notes"] = "uses boot-app"
+            reg.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+            res = _run(reg, "show", "TWIN-0001")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["item_id"], "TWIN-0001")
+            self.assertEqual(out["legs"], {"reference": "ref", "port": "port"})
+            self.assertEqual(out["item"]["title"], "Item 1")
+            self.assertEqual(list(out["recipes"].keys()), ["boot-app"])
+
+            missing = _run(reg, "show", "TWIN-9999")
+            self.assertEqual(missing.returncode, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
